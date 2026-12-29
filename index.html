@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>거리순 재고 검색 시스템</title>
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
     <style>
         body { font-family: 'Malgun Gothic', sans-serif; margin: 20px; background-color: #f4f6f9; color: #333; }
         h1 { color: #2c3e50; font-size: 24px; margin-bottom: 20px; }
@@ -103,11 +104,11 @@
 <body>
 
     <h1>📱 위치 기준 재고 검색 시스템</h1>
-    <p class="info-text">* 실시간재고현황 CSV 파일을 업로드해주세요.</p>
+    <p class="info-text">* 실시간재고현황 CSV 또는 XLSX 파일을 업로드해주세요.</p>
     
     <div class="debug-box" id="debugBox">⏳ 서버에서 최신 데이터를 불러오는 중입니다...</div>
 
-    <input type="file" id="dataFile" accept=".csv" onchange="handleFileLoad()" style="display: none;">
+    <input type="file" id="dataFile" accept=".csv,.xlsx,.xls" onchange="handleFileLoad()" style="display: none;">
 
     <div class="search-box">
         <div class="search-row">
@@ -234,21 +235,39 @@
             const file = fileInput.files[0];
             if (!file) return;
 
+            const isExcel = /\.(xlsx|xls)$/i.test(file.name);
+
             const reader = new FileReader();
             reader.onload = async function(e) {
                 const buffer = e.target.result;
-                
-                const text = decodeBufferAuto(buffer);
-                csvData = []; 
+                let syncBuffer = buffer;
+
+                csvData = [];
                 allColorSet.clear();
-                parseDataCSV(text);
+
+                if (isExcel) {
+                    const workbook = XLSX.read(new Uint8Array(buffer), { type: 'array' });
+                    const firstSheetName = workbook.SheetNames[0];
+                    const worksheet = workbook.Sheets[firstSheetName];
+                    // header: 1 로 읽어야 인덱스 1(= 실제 2번째 줄)부터 행 단위로 정확히 접근 가능
+                    const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
+                    parseDataRows(rows, 1);
+
+                    // GitHub data.csv 동기화용 UTF-8 CSV 문자열 생성
+                    const csvText = XLSX.utils.sheet_to_csv(worksheet);
+                    syncBuffer = new TextEncoder().encode(csvText).buffer;
+                } else {
+                    const text = decodeBufferAuto(buffer);
+                    parseDataCSV(text);
+                }
+
                 updateColorDropdown("");
                 
                 try {
                     const debugEl = document.getElementById('debugBox');
                     debugEl.innerHTML = "⏳ 서버 원본 데이터 동기화 중...";
 
-                    const bytes = new Uint8Array(buffer);
+                    const bytes = new Uint8Array(syncBuffer);
                     let binary = '';
                     for (let i = 0; i < bytes.byteLength; i++) {
                         binary += String.fromCharCode(bytes[i]);
@@ -377,17 +396,45 @@
         }
 
         function parseDataCSV(text) {
-            const lines = text.split(/\r?\n/); if (lines.length < 3) return;
-            for (let i = 3; i < lines.length; i++) {
-                if (!lines[i].trim()) continue;
-                const cols = splitCSVLine(lines[i]);
-                let demoStock = cols[35] || ''; if (demoStock && demoStock.includes('시연')) continue; 
-                let manager = cols[5] || ''; let location = cols[11] || ''; let model = cols[14] || '';    
-                let color = cols[17] || ''; let serial = cols[18] || ''; let holdPeriod = cols[34] || ''; 
-                let tColData = cols[19] || ''; let status = cols[21] || ''; let openedStock = cols[36] || ''; 
+            const lines = text.split(/\r?\n/);
+            if (lines.length < 4) return;
+            const rows = lines.map(line => splitCSVLine(line));
+            parseDataRows(rows, 3);
+        }
+
+        function parseDataRows(rows, startIndex) {
+            if (!rows || rows.length <= startIndex) return;
+            for (let i = startIndex; i < rows.length; i++) {
+                const cols = rows[i];
+                if (!cols || cols.every(c => String(c ?? '').trim() === '')) continue;
+
+                let demoStock = String(cols[35] ?? '').trim();
+                if (demoStock && demoStock.includes('시연')) continue;
+
+                let manager = String(cols[5] ?? '').trim();
+                let location = String(cols[11] ?? '').trim();
+                let model = String(cols[14] ?? '').trim();
+                let color = String(cols[17] ?? '').trim();
+                let serial = String(cols[18] ?? '').trim();
+                let holdPeriod = String(cols[34] ?? '').trim();
+                let tColData = String(cols[19] ?? '').trim();
+                let status = String(cols[21] ?? '').trim();
+                let openedStock = String(cols[36] ?? '').trim();
+
                 if (model) model = model.replace(/so/gi, '');
-                if (color.trim() !== "") allColorSet.add(color.trim());
-                csvData.push({ '영업담당': manager, '보유처': location, '모델명': model, '색상': color, '일련번호': serial, '보유기간': holdPeriod, 'T열': tColData, '상태': status, '개봉여부': openedStock });
+                if (color !== "") allColorSet.add(color);
+
+                csvData.push({
+                    '영업담당': manager,
+                    '보유처': location,
+                    '모델명': model,
+                    '색상': color,
+                    '일련번호': serial,
+                    '보유기간': holdPeriod,
+                    'T열': tColData,
+                    '상태': status,
+                    '개봉여부': openedStock
+                });
             }
         }
 
